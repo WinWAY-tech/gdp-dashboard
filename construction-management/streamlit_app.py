@@ -1141,6 +1141,14 @@ elif page == "Labor & Equipment":
             (active_project_id,),
         )
         task_options = {int(r["id"]): f"{r['wbs_code']} — {r['name']}" for r in task_rows.to_dict("records")}
+        labor_boq_rows = query_df(
+            "SELECT id, item_code, description FROM boq_items WHERE project_id = ? ORDER BY item_code",
+            (active_project_id,),
+        )
+        labor_boq_options = {
+            int(r["id"]): f"{r['item_code']} — {r['description']}"
+            for r in labor_boq_rows.to_dict("records")
+        }
         labor_tab, equipment_tab = st.tabs(["แรงงาน", "เครื่องจักร"])
 
         with labor_tab:
@@ -1157,6 +1165,11 @@ elif page == "Labor & Equipment":
                         "กิจกรรม WBS", options=[0] + list(task_options.keys()),
                         format_func=lambda tid: "ไม่ระบุ" if tid == 0 else task_options[tid],
                     )
+                    labor_boq = st.selectbox(
+                        "ผูกกับรายการ BOQ", options=[0] + list(labor_boq_options.keys()),
+                        format_func=lambda bid: "ไม่ระบุ" if bid == 0 else labor_boq_options[bid],
+                        key="labor_boq",
+                    )
                     labor_status = st.selectbox("สถานะจ่ายค่าแรง", ["รอจ่าย", "จ่ายแล้ว"], key="labor_status")
                     labor_note = st.text_input("หมายเหตุ")
                 labor_cost = worker_count * hours_per_worker * wage_per_hour
@@ -1170,11 +1183,11 @@ elif page == "Labor & Equipment":
                         db = get_connection()
                         exp_cur = db.execute(
                             """INSERT INTO expenses
-                            (project_id, task_id, expense_date, due_date, payment_date, category,
+                            (project_id, task_id, boq_item_id, expense_date, due_date, payment_date, category,
                              vendor, description, amount, payment_status)
-                            VALUES (?, ?, ?, ?, ?, 'ค่าแรง', ?, ?, ?, ?)""",
+                            VALUES (?, ?, ?, ?, ?, ?, 'ค่าแรง', ?, ?, ?, ?)""",
                             (
-                                active_project_id, labor_task or None, work_date.isoformat(),
+                                active_project_id, labor_task or None, labor_boq or None, work_date.isoformat(),
                                 (work_date + timedelta(days=7)).isoformat(), payment_date,
                                 crew_name.strip(), "ค่าแรงทีม " + crew_name.strip(),
                                 labor_cost, labor_status,
@@ -1221,6 +1234,11 @@ elif page == "Labor & Equipment":
                         "กิจกรรม WBS", options=[0] + list(task_options.keys()),
                         format_func=lambda tid: "ไม่ระบุ" if tid == 0 else task_options[tid],
                     )
+                    equipment_boq = st.selectbox(
+                        "ผูกกับรายการ BOQ", options=[0] + list(labor_boq_options.keys()),
+                        format_func=lambda bid: "ไม่ระบุ" if bid == 0 else labor_boq_options[bid],
+                        key="equipment_boq",
+                    )
                     equipment_status = st.selectbox("สถานะจ่ายค่าเครื่องจักร", ["รอจ่าย", "จ่ายแล้ว"])
                     equipment_note = st.text_input("หมายเหตุ", key="equipment_note")
                 equipment_cost = machine_count * equipment_hours * rate_per_hour
@@ -1234,11 +1252,11 @@ elif page == "Labor & Equipment":
                         db = get_connection()
                         exp_cur = db.execute(
                             """INSERT INTO expenses
-                            (project_id, task_id, expense_date, due_date, payment_date, category,
+                            (project_id, task_id, boq_item_id, expense_date, due_date, payment_date, category,
                              vendor, description, amount, payment_status)
-                            VALUES (?, ?, ?, ?, ?, 'ค่าเครื่องจักร', ?, ?, ?, ?)""",
+                            VALUES (?, ?, ?, ?, ?, ?, 'ค่าเครื่องจักร', ?, ?, ?, ?)""",
                             (
-                                active_project_id, equipment_task or None, equipment_date.isoformat(),
+                                active_project_id, equipment_task or None, equipment_boq or None, equipment_date.isoformat(),
                                 (equipment_date + timedelta(days=15)).isoformat(), payment_date,
                                 equipment_name.strip(), "ค่าใช้เครื่องจักร " + equipment_name.strip(),
                                 equipment_cost, equipment_status,
@@ -1328,6 +1346,25 @@ elif page == "Cash Flow":
         r1.metric("รับเงินจริงสะสม", money(received_total))
         r2.metric("ลูกหนี้ / เงินรอรับ", money(receivable_total))
         st.dataframe(receipts.drop(columns=["id"]) if not receipts.empty else receipts, use_container_width=True, hide_index=True)
+        if not receipts.empty:
+            receipt_map = {
+                int(row["id"]): f"{row['เลขที่']} | {row['รายการ']} | {money(row['จำนวนเงิน'])}"
+                for row in receipts.to_dict("records")
+            }
+            with st.expander("ปรับปรุงสถานะเงินรับ / บันทึกวันที่รับเงินจริง"):
+                with st.form("receipt_status_update_form"):
+                    receipt_id = st.selectbox("รายการรับเงิน", list(receipt_map.keys()), format_func=lambda rid: receipt_map[rid])
+                    receipt_status_new = st.selectbox("สถานะใหม่", ["รอวางบิล", "วางบิลแล้ว", "รับเงินแล้ว"])
+                    receipt_date_new = st.date_input("วันที่รับเงินจริง", value=date.today())
+                    update_receipt = st.form_submit_button("ปรับปรุงสถานะเงินรับ")
+                    if update_receipt:
+                        actual_received_new = receipt_date_new.isoformat() if receipt_status_new == "รับเงินแล้ว" else None
+                        execute(
+                            "UPDATE cash_receipts SET status = ?, received_date = ? WHERE id = ? AND project_id = ?",
+                            (receipt_status_new, actual_received_new, receipt_id, active_project_id),
+                        )
+                        st.success("ปรับปรุงสถานะเงินรับแล้ว")
+                        st.rerun()
 
         st.divider()
         st.subheader("เงินจ่าย / เจ้าหนี้")
