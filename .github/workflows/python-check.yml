@@ -1,0 +1,24 @@
+name: Python syntax check
+
+on:
+  push:
+    paths:
+      - "construction-management/**"
+      - ".github/workflows/python-check.yml"
+  pull_request:
+    paths:
+      - "construction-management/**"
+      - ".github/workflows/python-check.yml"
+
+jobs:
+  syntax:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Compile Python source
+        run: python -m py_compile construction-management/streamlit_app.py
